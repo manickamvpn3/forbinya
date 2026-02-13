@@ -1,6 +1,6 @@
 """
-Dash App - Star Map Generator for SE17 1GQ
-For deployment on Render - just needs server = app.server!
+Dash App with Plotly - Star Map Generator for SE17 1GQ
+Uses Plotly for plotting (no Matplotlib recursion issues!)
 """
 
 import dash
@@ -8,11 +8,6 @@ from dash import dcc, html, Input, Output, State
 import plotly.graph_objects as go
 import numpy as np
 from datetime import datetime
-import base64
-import io
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
 
 # Fixed location: SE17 1GQ (Elephant & Castle area, London)
 LOCATION_NAME = "SE17 1GQ, London"
@@ -56,8 +51,8 @@ def equatorial_to_horizontal(ra_hours, dec_deg, lst, lat):
     return alt, az
 
 
-def create_star_map(date, custom_message="I love you!"):
-    """Generate the star map"""
+def create_star_map_plotly(date, custom_message="I love you!"):
+    """Generate the star map using Plotly"""
     
     stars = {
         'Dubhe': (11.062, 61.751, 1.8),
@@ -98,33 +93,62 @@ def create_star_map(date, custom_message="I love you!"):
     
     lst = local_sidereal_time(date, LONGITUDE)
     
-    fig = plt.figure(figsize=(14, 14))
-    ax = fig.add_subplot(111, projection='polar')
-    
-    ax.set_theta_zero_location('N')
-    ax.set_theta_direction(-1)
-    
-    visible_stars = []
+    # Calculate positions for all stars
+    visible_stars = {}
     for name, (ra, dec, mag) in stars.items():
         alt, az = equatorial_to_horizontal(ra, dec, lst, LATITUDE)
-        
-        if alt > 0:
-            theta = np.radians(az)
-            r = 90 - alt
-            
-            size = (4 - mag) * 30
-            if size < 10:
-                size = 10
-            
-            ax.scatter(theta, r, s=size, c='white', alpha=0.9, edgecolors='lightblue', linewidth=0.5)
-            
-            if mag < 1.5:
-                ax.text(theta, r-5, name, ha='center', va='top', 
-                       fontsize=8, color='lightcyan', weight='bold')
-            
-            visible_stars.append(name)
+        if alt > 0:  # Only visible stars
+            visible_stars[name] = {
+                'az': az,
+                'alt': alt,
+                'mag': mag,
+                'ra': ra,
+                'dec': dec
+            }
     
-    # Constellation lines
+    # Create Plotly figure
+    fig = go.Figure()
+    
+    # Add stars as scatter points
+    star_names = []
+    star_theta = []
+    star_r = []
+    star_sizes = []
+    star_colors = []
+    
+    for name, data in visible_stars.items():
+        theta = data['az']
+        r = 90 - data['alt']  # Convert altitude to radius (0 at zenith, 90 at horizon)
+        
+        star_names.append(name)
+        star_theta.append(theta)
+        star_r.append(r)
+        
+        # Size based on magnitude (brighter = larger)
+        size = max(5, (4 - data['mag']) * 5)
+        star_sizes.append(size)
+        star_colors.append('white')
+    
+    # Add stars
+    fig.add_trace(go.Scatterpolar(
+        r=star_r,
+        theta=star_theta,
+        mode='markers+text',
+        marker=dict(
+            size=star_sizes,
+            color='white',
+            line=dict(color='lightblue', width=0.5)
+        ),
+        text=[name if visible_stars[name]['mag'] < 1.5 else '' for name in star_names],
+        textposition='top center',
+        textfont=dict(color='lightcyan', size=10),
+        hovertemplate='<b>%{text}</b><br>Altitude: %{customdata[0]:.1f}°<br>Azimuth: %{theta:.1f}°<extra></extra>',
+        customdata=[[visible_stars[name]['alt']] for name in star_names],
+        name='Stars',
+        showlegend=False
+    ))
+    
+    # Add constellation lines
     constellations = {
         'Orion': [
             ['Betelgeuse', 'Bellatrix'], ['Betelgeuse', 'Mintaka'],
@@ -143,61 +167,69 @@ def create_star_map(date, custom_message="I love you!"):
         ],
     }
     
+    # Draw constellation lines
     for constellation_name, lines in constellations.items():
         for star1_name, star2_name in lines:
             if star1_name in visible_stars and star2_name in visible_stars:
-                ra1, dec1, _ = stars[star1_name]
-                alt1, az1 = equatorial_to_horizontal(ra1, dec1, lst, LATITUDE)
+                s1 = visible_stars[star1_name]
+                s2 = visible_stars[star2_name]
                 
-                ra2, dec2, _ = stars[star2_name]
-                alt2, az2 = equatorial_to_horizontal(ra2, dec2, lst, LATITUDE)
+                theta_line = [s1['az'], s2['az']]
+                r_line = [90 - s1['alt'], 90 - s2['alt']]
                 
-                if alt1 > 0 and alt2 > 0:
-                    theta1, r1 = np.radians(az1), 90 - alt1
-                    theta2, r2 = np.radians(az2), 90 - alt2
-                    
-                    ax.plot([theta1, theta2], [r1, r2], 
-                           color='cyan', alpha=0.4, linewidth=1.5, linestyle='-')
+                fig.add_trace(go.Scatterpolar(
+                    r=r_line,
+                    theta=theta_line,
+                    mode='lines',
+                    line=dict(color='cyan', width=1.5),
+                    opacity=0.4,
+                    showlegend=False,
+                    hoverinfo='skip'
+                ))
     
-    ax.set_ylim(0, 90)
-    ax.set_yticks(range(0, 91, 30))
-    ax.set_yticklabels(['Zenith', '60°', '30°', 'Horizon'], color='white')
-    ax.set_facecolor('#0a1128')
-    fig.patch.set_facecolor('#020814')
-    ax.grid(True, color='gray', alpha=0.2, linestyle='--')
-    
-    ax.set_xticks(np.radians([0, 45, 90, 135, 180, 225, 270, 315]))
-    ax.set_xticklabels(['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'], 
-                       color='white', fontsize=12, weight='bold')
-    
+    # Layout
     date_str = date.strftime('%B %d, %Y at %I:%M %p')
-    title_text = f"""The Night Sky Above {LOCATION_NAME}
-{date_str}
-{custom_message}"""
+    title_text = f"The Night Sky Above {LOCATION_NAME}<br>{date_str}<br>{custom_message}"
     
-    plt.title(title_text, color='white', pad=30, fontsize=14, 
-             weight='bold', style='italic')
+    fig.update_layout(
+        polar=dict(
+            radialaxis=dict(
+                visible=True,
+                range=[0, 90],
+                tickvals=[0, 30, 60, 90],
+                ticktext=['Zenith', '60°', '30°', 'Horizon'],
+                tickfont=dict(color='white'),
+                gridcolor='rgba(128,128,128,0.3)'
+            ),
+            angularaxis=dict(
+                tickvals=[0, 45, 90, 135, 180, 225, 270, 315],
+                ticktext=['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'],
+                tickfont=dict(color='white', size=14),
+                direction='clockwise',
+                rotation=90
+            ),
+            bgcolor='#0a1128'
+        ),
+        paper_bgcolor='#020814',
+        plot_bgcolor='#020814',
+        title=dict(
+            text=title_text,
+            font=dict(color='white', size=18),
+            x=0.5,
+            xanchor='center'
+        ),
+        font=dict(color='white'),
+        height=800,
+        margin=dict(t=150, b=80)
+    )
     
-    fig.text(0.5, 0.02, 
-            f'Coordinates: {LATITUDE}°N, {abs(LONGITUDE)}°W | {len(visible_stars)} stars visible',
-            ha='center', color='lightgray', fontsize=10, style='italic')
-    
-    plt.tight_layout()
-    
-    buf = io.BytesIO()
-    plt.savefig(buf, format='png', dpi=300, facecolor='#020814', bbox_inches='tight')
-    buf.seek(0)
-    plt.close(fig)
-    
-    img_base64 = base64.b64encode(buf.getvalue()).decode()
-    
-    return img_base64, len(visible_stars)
+    return fig, len(visible_stars)
 
 
 # Layout
 app.layout = html.Div([
     html.Div([
-        html.H1("✨ Star Map Generator for the only dummie that matters✨", 
+        html.H1("✨ Star Map Generator ✨", 
                 style={'textAlign': 'center', 'color': '#a8d8ff', 'marginBottom': '10px'}),
         html.P(f"{LOCATION_NAME}", 
                style={'textAlign': 'center', 'color': '#a8d8ff', 'fontSize': '1.2em'}),
@@ -283,22 +315,41 @@ app.layout = html.Div([
 def update_output(n_clicks, year, month, day, hour, minute, message):
     if n_clicks > 0:
         try:
-            date = datetime(year, month, day, hour, minute)
-            img_base64, num_stars = create_star_map(date, message)
+            # Validate inputs
+            if not all([year, month, day, hour is not None, minute is not None]):
+                return html.Div([
+                    html.H3("Please fill in all fields", style={'color': '#ff6b6b'})
+                ])
+            
+            date = datetime(int(year), int(month), int(day), int(hour), int(minute))
+            
+            fig, num_stars = create_star_map_plotly(date, message or "I love you!")
             
             return html.Div([
                 html.H2(f"✨ {num_stars} stars visible on this night!", 
                        style={'color': '#a8d8ff', 'marginBottom': '20px'}),
-                html.Img(src=f'data:image/png;base64,{img_base64}',
-                        style={'maxWidth': '100%', 'borderRadius': '20px',
-                               'boxShadow': '0 8px 32px rgba(0,0,0,0.5)'}),
-                html.P(f"Right-click the image to save it!", 
+                dcc.Graph(figure=fig, config={'displayModeBar': True, 'toImageButtonOptions': {
+                    'format': 'png',
+                    'filename': f'star_map_{date.strftime("%Y%m%d_%H%M")}',
+                    'height': 1200,
+                    'width': 1200,
+                    'scale': 2
+                }}),
+                html.P("Use the camera icon above to download the image!", 
                       style={'color': '#a8d8ff', 'marginTop': '20px', 'fontSize': '1.1em'})
             ])
+        except ValueError as ve:
+            return html.Div([
+                html.H3("Invalid date/time", style={'color': '#ff6b6b'}),
+                html.P(str(ve), style={'color': '#888'})
+            ])
         except Exception as e:
+            import traceback
+            error_trace = traceback.format_exc()
             return html.Div([
                 html.H3("Error generating star map", style={'color': '#ff6b6b'}),
-                html.P(str(e), style={'color': '#888'})
+                html.P(str(e), style={'color': '#888'}),
+                html.Pre(error_trace[-500:], style={'color': '#666', 'fontSize': '0.8em'})
             ])
     
     return ""
